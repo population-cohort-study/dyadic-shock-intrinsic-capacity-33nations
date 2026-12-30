@@ -140,7 +140,7 @@ def _worksheet(rows, share):
 def write_source_data(tables=None, path=None):
     """Build nine sheets in publication order, with fixed ZIP metadata."""
     if tables is None:
-        from generate_nature_figures import figures
+        from generate_figures import figures
         from plot_style import plt
         tables = {}
         for name,func in figures():

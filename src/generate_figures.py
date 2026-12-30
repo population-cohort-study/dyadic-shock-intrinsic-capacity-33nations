@@ -44,6 +44,13 @@ def forest(a,rows,positions,limit,left,right):
         a.text(right,y,text,ha='right',va='center',transform=tr,fontsize=7.7,fontweight=weight)
     a.text(right,limit+.12,'HR (95% CI)',transform=tr,ha='right',va='bottom',fontsize=8,fontweight='bold')
 
+def _p_clause(p):
+    s = str(p).strip()
+    if s.startswith('<'):
+        return 'P ' + s
+    v = float(s.replace('−', '-'))
+    return 'P < 0.001' if v < 0.001 else f'P = {v:.3f}'
+
 def _endpoint(ax,panel,src,key,name):
     native=src['complete_record_cox'][key]
     val=native['e_value'][0]
@@ -53,7 +60,7 @@ def _endpoint(ax,panel,src,key,name):
     p=exposed['Model 3 P-value']
     record(ax,panel,'Model 3',name,'HR',estimate=val['Effect'],low=val['CI_lower'],
            high=val['CI_upper'],p=p,n=summary['N'],events=summary['Events'])
-    return val,summary
+    return val,summary,p
 
 
 def fig3():
@@ -70,7 +77,7 @@ def fig3():
         a.set_xlabel('Years from shock index (t0)' if win=='gt0' else 'Years from baseline (t−1)')
         a.set_axisbelow(True)
         a.yaxis.grid(color=PALE,lw=.7)
-        val,summary=_endpoint(a,letter,src,task,caption)
+        val,summary,p_m3=_endpoint(a,letter,src,task,caption)
         w='t_gt_0' if win=='gt0' else 't_ge_0'
         l=local.query("design=='A_never' and outcome=='cmpm_broad_bin' and model=='Cox_Breslow' and window==@w").iloc[0]
         effect(a,letter,'Pair-clustered Cox',caption,l,ratio=True)
@@ -81,7 +88,7 @@ def fig3():
         assert summary['N']==excess['n_people']==sum(q['n'] for q in src['km'][win])
         assert summary['Events']==sum(q['events'] for q in src['km'][win])
         lines=[(1.37,f"{caption}   ({summary['N']:,} partners, {summary['Events']:,} events)",NAVY),
-               (1.27,f"HR {val['Effect']:.3f} ({val['CI_lower']:.3f}–{val['CI_upper']:.3f}), P < 0.001",INK),
+               (1.27,f"HR {val['Effect']:.3f} ({val['CI_lower']:.3f}–{val['CI_upper']:.3f}), {_p_clause(p_m3)}",INK),
                (1.18,f"Pair-robust HR {l.ratio:.3f}, P = {_sci(l.p_value)}",INK),
                (1.08,f"First-interval excess {excess['estimate']:+.1f} (95% CI {excess['low']:.1f}–{excess['high']:.1f}) per 1,000",NAVY)]
         for y,txt,col in lines:
@@ -123,11 +130,11 @@ def fig3():
            low=pooled['CI_lower'],high=pooled['CI_upper'],p=pooled['P_value'],
            i2=het['I2_percent'],q_p=het['Q_P_value'],n=sum(r['N'] for r in m['cohort_estimates']['data']),
            events=sum(r['Events'] for r in m['cohort_estimates']['data']))
-    c.text(-1.02,.02,f"I² = {het['I2_percent']:.1f}%, heterogeneity P = {het['Q_P_value']}, pooled P < 0.001",transform=c.get_yaxis_transform(),fontsize=7.8)
+    c.text(-1.02,.02,f"I² = {het['I2_percent']:.1f}%, heterogeneity P = {het['Q_P_value']}, pooled {_p_clause(pooled['P_value'])}",transform=c.get_yaxis_transform(),fontsize=7.8)
     rows=[]
     for j,(nm,k) in enumerate(zip(['CMPM, t > 0 (lagged)','CMPM, t ≥ 0','Strict CMPM','Somatic CMM'],
                                    (TASKS[1],TASKS[0],*TASKS[2:]))):
-        q,_=_endpoint(d,'d',src,k,nm)
+        q,*_=_endpoint(d,'d',src,k,nm)
         rows.append((nm,q['Effect'],q['CI_lower'],q['CI_upper'],NAVY if j<3 else GREY,'endpoint'))
     for row in src['subtype_cox']:
         nm={'ADL':'ADL onset','Single':'1 domain','Multiple':'≥2 domains'}.get(row['subtype'],row['subtype'])

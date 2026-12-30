@@ -61,7 +61,7 @@ data_raw/
   ```bash
   pip install -r requirements.txt
   ```
-- **R** `4.2+` (optional, for running `r/fit_complete_record_and_meta_models.R`) with packages `survival`, `lme4`, and `lmerTest`.
+- **R** `4.2+` (optional, for running `r/fit_complete_record_and_meta_models.R`) with packages `survival` and `lme4` (`lmerTest` optional).
 - **Fonts**: `Arial` (for figure rendering).
 - Typical total runtime on a standard desktop workstation (single-threaded linear algebra for deterministic reproducibility): **~3–5 minutes**.
 

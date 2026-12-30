@@ -47,7 +47,6 @@ def save(fig, name):
     fig.savefig(stream, format='png', dpi=400, **kw)
     stream.seek(0)
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
-    profile = profile[:24] + struct.pack('>6H', 2026, 12, 28, 0, 0, 0) + profile[36:84] + bytes(16) + profile[100:]
     with Image.open(stream) as image:
         image.convert('RGB').save(directory / (name + '.jpg'), quality=95, subsampling=0,
                                   dpi=(400, 400), icc_profile=profile, optimize=True)

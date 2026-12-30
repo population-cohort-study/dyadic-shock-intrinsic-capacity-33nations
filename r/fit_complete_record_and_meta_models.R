@@ -1,11 +1,12 @@
 # Complete-record regression and random-effects meta-analysis replication in R
 #
-# Reproduces the complete-record linear mixed models (Table 2), sequential
-# country-stratified Cox proportional-hazards models (Table 3), cohort-level
-# Efron Cox models and macro-region adjusted linear models with
-# DerSimonian-Laird random-effects pooling and modified Hartung-Knapp intervals.
+# Reproduces the complete-record linear mixed models and OLS check (Table 2),
+# sequential country-stratified Cox proportional-hazards models and Schoenfeld
+# proportional-hazards tests (Table 3), cohort-level Efron Cox models and
+# macro-region adjusted linear models with DerSimonian-Laird random-effects
+# pooling and modified Hartung-Knapp intervals.
 #
-# Required packages: stats, survival, lme4, lmerTest
+# Required packages: stats, survival, lme4 (lmerTest optional for Satterthwaite df)
 # Input files (generated locally by src/build_33country_dyadic_panel.py):
 #   data_clean/dyadic_matched_baseline_t0_survival_33countries.csv
 #   data_clean/dyadic_matched_piecewise_panel_33countries.csv
@@ -13,11 +14,10 @@
 suppressPackageStartupMessages({
   library(survival)
   library(lme4)
-  library(lmerTest)
 })
-
-options(scipen = 999)
-
+if (requireNamespace("lmerTest", quietly = TRUE)) {
+  suppressPackageStartupMessages(library(lmerTest))
+}
 dl_hartung_knapp <- function(est, se, log_scale = FALSE) {
   k <- length(est)
   w <- 1 / (se^2)
@@ -47,6 +47,8 @@ dl_hartung_knapp <- function(est, se, log_scale = FALSE) {
          weights_pct = 100 * w_re / sum(w_re))
   }
 }
+
+options(scipen = 999)
 
 prepare_baseline <- function(path_base, path_panel) {
   b <- read.csv(path_base, stringsAsFactors = FALSE)
@@ -89,6 +91,14 @@ prepare_panel <- function(path_panel) {
   p
 }
 
+extract_p <- function(cf, row_name) {
+  if ("Pr(>|t|)" %in% colnames(cf)) {
+    cf[row_name, "Pr(>|t|)"]
+  } else {
+    2 * pnorm(-abs(cf[row_name, "t value"]))
+  }
+}
+
 run_all <- function() {
   base_path <- "data_clean/dyadic_matched_baseline_t0_survival_33countries.csv"
   panel_path <- "data_clean/dyadic_matched_piecewise_panel_33countries.csv"
@@ -98,18 +108,27 @@ run_all <- function() {
   b <- prepare_baseline(base_path, panel_path)
   p <- prepare_panel(panel_path)
 
-  cat("=== 1. Country-stratified Cox models (Breslow ties, Model 3) ===\n")
+  cat("=== 1. Country-stratified Cox models (Breslow ties, Models 1-3 + Schoenfeld PH tests) ===\n")
   endpoints <- c("cmpm_broad_bin_gt0", "cmpm_broad_bin_ge0", "cmpm_strict_bin_ge0", "cmm3_bin_ge0")
+  m_rhs <- list(
+    "Model 1" = "exposed_f + age_tm1 + female_f + strata(country_iso)",
+    "Model 2" = "exposed_f + age_tm1 + female_f + educ_cat_cln + wealth_tertile_tm1_cln + rural_tm1_cln + strata(country_iso)",
+    "Model 3" = paste0("exposed_f + age_tm1 + female_f + educ_cat_cln + wealth_tertile_tm1_cln + ",
+                       "rural_tm1_cln + chronic_count_tm1_cln + ic4_z_tm1 + soc_active_tm1_cln + ",
+                       "vig_active_tm1_cln + strata(country_iso)")
+  )
   for (ep in endpoints) {
-    fml <- as.formula(paste0(
-      "Surv(", ep, "_years, ", ep, "_event) ~ exposed_f + age_tm1 + female_f + ",
-      "educ_cat_cln + wealth_tertile_tm1_cln + rural_tm1_cln + ",
-      "chronic_count_tm1_cln + ic4_z_tm1 + soc_active_tm1_cln + vig_active_tm1_cln + strata(country_iso)"
-    ))
-    fit <- coxph(fml, data = b, ties = "breslow")
-    s <- summary(fit)
-    cat(sprintf("%-22s N=%5d Events=%4d HR=%.3f (%.3f-%.3f) P=%.3g\n",
-                ep, fit$n, fit$nevent, s$conf.int[1, 1], s$conf.int[1, 3], s$conf.int[1, 4], s$coefficients[1, 5]))
+    for (mn in names(m_rhs)) {
+      fml <- as.formula(paste0("Surv(", ep, "_years, ", ep, "_event) ~ ", m_rhs[[mn]]))
+      fit <- coxph(fml, data = b, ties = "breslow")
+      s <- summary(fit)
+      if (mn == "Model 3") {
+        zph <- cox.zph(fit)$table
+        cat(sprintf("%-22s %s N=%5d Events=%4d HR=%.6f (%.6f-%.6f) P=%.4g | PH exposure P=%.4f, global P=%.4f\n",
+                    ep, mn, fit$n, fit$nevent, s$conf.int[1, 1], s$conf.int[1, 3], s$conf.int[1, 4],
+                    s$coefficients[1, 5], zph["exposed_f", "p"], zph["GLOBAL", "p"]))
+      }
+    }
   }
 
   cat("\n=== 2. Cohort-specific Cox (Efron ties) + DL/Hartung-Knapp pooling ===\n")
@@ -125,7 +144,7 @@ run_all <- function() {
     c_se[i] <- sqrt(vcov(fit)[1, 1])
   }
   pooled_cmpm <- dl_hartung_knapp(c_est, c_se, log_scale = TRUE)
-  cat(sprintf("Pooled broad CMPM HR = %.3f (95%% HK CI %.3f-%.3f), I2 = %.1f%%, Q P = %.3f\n",
+  cat(sprintf("Pooled broad CMPM HR = %.4f (95%% HK CI %.4f-%.4f), I2 = %.1f%%, Q P = %.3f\n",
               pooled_cmpm$estimate, pooled_cmpm$ci_low, pooled_cmpm$ci_high, pooled_cmpm$I2, pooled_cmpm$Q_p))
 
   cat("\n=== 3. Macro-region adjusted OLS (Delta IC4) + DL/Hartung-Knapp pooling ===\n")
@@ -141,10 +160,22 @@ run_all <- function() {
     r_se[i] <- sqrt(vcov(fit)["exposed_f1", "exposed_f1"])
   }
   pooled_reg <- dl_hartung_knapp(r_est, r_se, log_scale = FALSE)
-  cat(sprintf("Pooled regional Delta IC4 = %.3f SD (95%% HK CI %.3f to %.3f), I2 = %.1f%%, P = %.3f\n",
+  cat(sprintf("Pooled regional Delta IC4 = %.4f SD (95%% HK CI %.4f to %.4f), I2 = %.1f%%, P = %.3f\n",
               pooled_reg$estimate, pooled_reg$ci_low, pooled_reg$ci_high, pooled_reg$I2, pooled_reg$p_value))
 
-  cat("\n=== 4. Piecewise random-intercept Gaussian ML models (lme4::lmer, REML = FALSE) ===\n")
+  cat("\n=== 4. Complete-record linear model for IC4 (Table 2 note check) ===\n")
+  lm_ic4 <- lm(
+    ic4_z ~ exp_x_post + exposed_f + post_f + time_pre + time_post + exp_x_time_pre + exp_x_time_post +
+      age_tm1 + age_sq_tm1_c + female_f + sp_age_tm1_cln + educ_cat_cln + wealth_tertile_tm1_cln +
+      rural_tm1_cln + ic4_z_tm1 + psych_cont_z_tm1 + phys_cont_z_tm1 + chronic_count_tm1_cln +
+      soc_active_tm1_cln + vig_active_tm1_cln + country_iso,
+    data = p
+  )
+  lm_ci <- confint(lm_ic4, "exp_x_post1")
+  cat(sprintf("Complete-record lm(ic4_z): N_obs=%5d Step=%.5f (%.3f to %.3f)\n",
+              nobs(lm_ic4), coef(lm_ic4)["exp_x_post1"], lm_ci[1], lm_ci[2]))
+
+  cat("\n=== 5. Piecewise random-intercept Gaussian ML models (lme4::lmer, REML = FALSE) ===\n")
   for (y in c("ic4_z", "ic5_z", "psych_cont_z", "phys_cont_z", "vit_z", "cog_z")) {
     fml <- as.formula(paste0(
       y, " ~ exp_x_post + exposed_f + post_f + time_pre + time_post + exp_x_time_pre + exp_x_time_post + ",
@@ -154,9 +185,9 @@ run_all <- function() {
     ))
     fit <- lmer(fml, data = p, REML = FALSE)
     cf <- summary(fit)$coefficients
-    cat(sprintf("%-14s N_obs=%5d Step=%.3f (P=%.3g) Pre-slope P=%.3f Post-slope P=%.3f\n",
-                y, nobs(fit), cf["exp_x_post1", "Estimate"], cf["exp_x_post1", "Pr(>|t|)"],
-                cf["exp_x_time_pre", "Pr(>|t|)"], cf["exp_x_time_post", "Pr(>|t|)"]))
+    cat(sprintf("%-14s N_obs=%5d Step=%.6f (P=%.4g) Pre-slope P=%.4f Post-slope P=%.4f\n",
+                y, nobs(fit), cf["exp_x_post1", "Estimate"], extract_p(cf, "exp_x_post1"),
+                extract_p(cf, "exp_x_time_pre"), extract_p(cf, "exp_x_time_post")))
   }
 }
 

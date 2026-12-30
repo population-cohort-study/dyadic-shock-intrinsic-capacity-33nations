@@ -180,9 +180,9 @@ def fit_complete_record_cox(b):
         ]
         summary = [{'Model': f'Model {i}', 'N': f['n'], 'Events': f['events']}
                    for i, f in enumerate(fits, 1)]
-        e_val = [{'Effect': round(f3['hr'], 4), 'CI_lower': round(f3['low'], 4),
-                  'CI_upper': round(f3['high'], 4), 'E_value_estimate': round(ev_pt, 3),
-                  'E_value_CI': round(ev_ci, 3)}]
+        e_val = [{'Effect': f3['hr'], 'CI_lower': f3['low'],
+                  'CI_upper': f3['high'], 'E_value_estimate': ev_pt,
+                  'E_value_CI': ev_ci, 'P_value_exact': f3['p_value']}]
         km_sum = [
             {'Group': '0', 'N': int(b.loc[b.exposed_shock.eq(0), stem + '_event'].count()),
              'Events': int(b.loc[b.exposed_shock.eq(0), stem + '_event'].sum())},
@@ -383,7 +383,7 @@ def fit_complete_record_ml(p):
            'phys_cont_z_tm1', 'chronic_count_tm1_cln', 'soc_active_tm1_cln', 'vig_active_tm1_cln']
     base_ok = p.dropna(subset=req).sort_values(['pair_id', 'person_uid', 'wave']).reset_index(drop=True)
     out = {}
-    for outcome in ('ic4_z', 'ic5_z'):
+    for outcome in ('ic4_z', 'ic5_z', 'psych_cont_z', 'phys_cont_z', 'vit_z', 'cog_z'):
         d = base_ok.dropna(subset=[outcome]).reset_index(drop=True)
         e = d['exposed_shock'].to_numpy(float)
         post = d['post_shock'].to_numpy(float)
@@ -408,13 +408,72 @@ def fit_complete_record_ml(p):
             p_val = float(2 * stats.norm.sf(abs(b_val / se_val)))
             rows.append({
                 'term': term,
-                'estimate': round(b_val, 3),
-                'confidence_interval_lower': round(b_val - Z * se_val, 3),
-                'confidence_interval_upper': round(b_val + Z * se_val, 3),
+                'n_subjects': int(d['person_uid'].nunique()),
+                'n_observations': int(len(d)),
+                'estimate': b_val,
+                'confidence_interval_lower': b_val - Z * se_val,
+                'confidence_interval_upper': b_val + Z * se_val,
                 'p_value': p_val,
             })
-        out[outcome[:3]] = rows
+        key = outcome[:3] if outcome in ('ic4_z', 'ic5_z') else outcome
+        out[key] = rows
+        if outcome == 'ic4_z':
+            b_ols, *_ = np.linalg.lstsq(X, y, rcond=None)
+            res_ols = y - X @ b_ols
+            dof_ols = len(y) - X.shape[1]
+            s2_ols = float((res_ols @ res_ols) / dof_ols)
+            se_ols = float(np.sqrt(s2_ols * np.linalg.inv(X.T @ X)[1, 1]))
+            tcrit_ols = float(stats.t.ppf(.975, dof_ols))
+            est_ols = float(b_ols[1])
+            out['ic4_complete_record_ols'] = [{
+                'term': 'exp_x_post: 1 vs 0',
+                'n_observations': int(len(d)),
+                'estimate': est_ols,
+                'confidence_interval_lower': est_ols - tcrit_ols * se_ols,
+                'confidence_interval_upper': est_ols + tcrit_ols * se_ols,
+                'p_value': float(2 * stats.t.sf(abs(est_ols / se_ols), dof_ols)),
+            }]
     return out
+
+
+def compute_table4_attenuation():
+    """Explicitly compute all 18 descriptive attenuation percentages and first-order delta CIs for Table 4."""
+    t4 = pd.read_csv(RES / 'table4_resilience_buffers_and_subgroups.csv', low_memory=False)
+    t4 = t4[t4.design.eq('A_never')].copy()
+    rows = []
+    for key, label in [('soc_active_tm1', 'Social, baseline'),
+                       ('vig_active_tm1', 'Vigorous, baseline'),
+                       ('vig_active_t0', 'Vigorous, index'),
+                       ('wealth_tertile_tm1', 'Wealth')]:
+        for y in ('psych_cont_z', 'ic5_z'):
+            for term in (['acute'] if key == 'soc_active_tm1' else ['year4', 'year6']):
+                q = t4[(t4.modifier == key) & (t4.outcome == y) & (t4.term == term)]
+                ref = q[q.contrast == 'subgroup_effect'].iloc[0]
+                a = float(ref.beta)
+                var_a = float(ref.se) ** 2
+                for r in q[q.contrast == 'interaction'].itertuples():
+                    sub = q[(q.contrast == 'subgroup_effect') & (q.level == str(r.level))].iloc[0]
+                    b = float(sub.beta)
+                    var_b = float(sub.se) ** 2
+                    var_d = float(r.se) ** 2
+                    cov_ab = 0.5 * (var_a + var_b - var_d)
+                    pct = float(-100. * r.beta / a) if a < 0 else None
+                    # Ratio R = 100 * (1 - B/A); dR/dA = 100*B/A^2, dR/dB = -100/A
+                    g_a, g_b = 100. * b / (a ** 2), -100. / a
+                    var_pct = max(0., (g_a ** 2) * var_a + (g_b ** 2) * var_b + 2. * g_a * g_b * cov_ab)
+                    se_pct = float(np.sqrt(var_pct))
+                    name = label if label != 'Wealth' else ('Middle wealth' if str(r.level) == '2' else 'High wealth')
+                    rows.append({
+                        'modifier': name, 'outcome': 'Mood' if y == 'psych_cont_z' else 'IC5',
+                        'term': term, 'n_people': int(r.n_people),
+                        'interaction_beta': float(r.beta), 'interaction_ci_low': float(r.ci_low),
+                        'interaction_ci_high': float(r.ci_high), 'interaction_p': float(r.p_value),
+                        'reference_beta': a, 'modified_beta': b,
+                        'descriptive_attenuation_pct': pct,
+                        'delta_ci_low_pct': pct - Z * se_pct if pct is not None else None,
+                        'delta_ci_high_pct': pct + Z * se_pct if pct is not None else None,
+                    })
+    return rows
 
 
 def additive(d, var):
@@ -546,6 +605,7 @@ def run_secondary_and_sensitivity():
         full_cox_reconciliation=c,
         reri=reri,
         reri_observed=reri_obs,
+        table4_attenuation=compute_table4_attenuation(),
         evalues=evalues,
         care=care(b),
     )
@@ -562,6 +622,8 @@ def run_secondary_and_sensitivity():
     tables['adl'] = s['adl']['changes']
     tables['subgroups'] = s['subgroups']['rows']
     tables['reri_observed'] = data['reri_observed']
+    tables['table4_attenuation'] = data['table4_attenuation']
+    tables['complete_record_ols_ic4'] = cr_ml['ic4_complete_record_ols']
     for k, rows in tables.items():
         frame = pd.DataFrame(rows)
         assert not {'person_uid', 'couple_id', 'pair_id', 'spouse_uid'}.intersection(frame.columns)
